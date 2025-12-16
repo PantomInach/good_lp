@@ -58,6 +58,16 @@ impl<T: lp_solvers::solvers::SolverTrait + Clone> Solver for LpSolver<T> {
     }
 }
 
+impl<T> crate::solvers::WithTimeLimit for Model<T>
+where
+    T: lp_solvers::solvers::WithMaxSeconds<T>,
+{
+    fn with_time_limit<S: Into<f64>>(mut self, seconds: S) -> Self {
+        self.solver = self.solver.with_max_seconds(seconds.into().ceil() as u32);
+        self
+    }
+}
+
 impl<T> crate::solvers::WithMipGap for Model<T>
 where
     T: lp_solvers::solvers::WithMipGap<T>,
@@ -97,19 +107,21 @@ impl<T: SolverTrait> SolverModel for Model<T> {
 
     fn solve(self) -> Result<Self::Solution, Self::Error> {
         let map = self.solver.run(&self.problem)?;
-        match map.status {
+        let status = match map.status {
             Status::Infeasible => return Err(ResolutionError::Infeasible),
             Status::Unbounded => return Err(ResolutionError::Unbounded),
             Status::NotSolved => return Err(ResolutionError::Other("unknown error: not solved")),
-            _ => {}
-        }
+            Status::TimeLimit => SolutionStatus::TimeLimit,
+            Status::MipGap => SolutionStatus::GapLimit,
+            _ => SolutionStatus::Optimal,
+        };
         let solution = self
             .problem
             .variables
             .iter()
             .map(|v| f64::from(*map.results.get(&v.name).unwrap_or(&0.)))
             .collect();
-        Ok(LpSolution { solution })
+        Ok(LpSolution { solution, status })
     }
 
     fn add_constraint(&mut self, c: Constraint) -> ConstraintReference {
@@ -160,11 +172,12 @@ fn linear_coefficients_str(
 /// A solution
 pub struct LpSolution {
     solution: Vec<f64>,
+    status: SolutionStatus,
 }
 
 impl GoodLpSolution for LpSolution {
     fn status(&self) -> SolutionStatus {
-        SolutionStatus::Optimal
+        self.status
     }
     fn value(&self, variable: Variable) -> f64 {
         self.solution[variable.index()]
